@@ -1,10 +1,10 @@
-# 🚀 Hybrid Recommendation System (Full-Stack MLOps)
+# Hybrid Recommendation System
 
 A production-ready, end-to-end hybrid recommender system orchestrated with **Apache Airflow**, tracked with **MLflow**, and deployed with **Docker Compose**. This system combines Content-Based Filtering, Collaborative Filtering, and a GBDT Re-ranking stage to deliver high-quality movie recommendations.
 
 ---
 
-## 🏗 System Architecture
+## System Architecture
 
 The system follows a modern MLOps architectural pattern:
 
@@ -17,7 +17,7 @@ The system follows a modern MLOps architectural pattern:
 
 ---
 
-## 🛠 Tech Stack
+## Tech Stack
 
 | Category | Tools |
 | :--- | :--- |
@@ -32,7 +32,7 @@ The system follows a modern MLOps architectural pattern:
 
 ---
 
-## 📂 Project Structure
+## Project Structure
 
 ```text
 ├── dags/                   # Airflow DAGs for pipeline orchestration
@@ -50,7 +50,7 @@ The system follows a modern MLOps architectural pattern:
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
 - Docker & Docker Compose
@@ -58,7 +58,7 @@ The system follows a modern MLOps architectural pattern:
 
 ### Setup
 1.  **Configure Environment**:
-    Create a `.env` file in the root directory (refer to `.env.example` if available).
+    Create a `.env` file in the root directory (refer to `.env.example`).
     ```env
     MINIO_ROOT_USER=minioadmin
     MINIO_ROOT_PASSWORD=minioadmin123
@@ -77,7 +77,7 @@ The system follows a modern MLOps architectural pattern:
 
 ---
 
-## 📅 Pipeline Workflow (Airflow)
+## Pipeline Workflow (Airflow)
 
 The `recsys_pipeline` DAG manages the entire ML lifecycle:
 
@@ -90,7 +90,7 @@ Access the Airflow UI at: [http://localhost:8080](http://localhost:8080)
 
 ---
 
-## 🔍 Monitoring
+## Monitoring
 
 - **MLflow**: Track training runs, model parameters, and metrics.
   - URL: [http://localhost:5000](http://localhost:5000)
@@ -100,7 +100,7 @@ Access the Airflow UI at: [http://localhost:8080](http://localhost:8080)
 
 ---
 
-## 📡 API Reference
+## API Reference
 
 ### Get Recommendations
 `GET /recommend/{user_id}`
