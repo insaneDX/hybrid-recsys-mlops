@@ -1,0 +1,373 @@
+import os
+import pickle
+import json
+from typing import List, Dict, Optional
+import pandas as pd
+import numpy as np
+import redis
+import boto3
+import faiss
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from io import BytesIO
+import logging
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="Movie Recommendation System", version="1.0.0")
+templates = Jinja2Templates(directory="templates")
+
+class RecommendationRequest(BaseModel):
+    user_id: int
+    num_recommendations: int = 10
+    include_content: bool = True
+    include_collaborative: bool = True
+
+class RecommendationResponse(BaseModel):
+    user_id: int
+    recommendations: List[Dict]
+    method: str
+    metadata: Dict
+
+class RecommendationService:
+    def __init__(self):
+        # Initialize S3 client
+        self.s3_client = boto3.client(
+            's3',
+            endpoint_url=f"http://{os.getenv('MINIO_ENDPOINT', 'minio:9000')}",
+            aws_access_key_id=os.getenv('MINIO_ACCESS_KEY', 'minioadmin'),
+            aws_secret_access_key=os.getenv('MINIO_SECRET_KEY', 'minioadmin123'),
+            region_name='us-east-1'
+        )
+        self.bucket_name = os.getenv('MINIO_BUCKET', 'recsys')
+        
+        # Initialize Redis client
+        self.redis_client = redis.Redis(
+            host=os.getenv('REDIS_HOST', 'redis'),
+            port=int(os.getenv('REDIS_PORT', '6379')),
+            decode_responses=True
+        )
+        
+        # Load models and indices
+        self._load_models()
+    
+    def _load_from_s3(self, key):
+        """Load data from S3"""
+        try:
+            response = self.s3_client.get_object(Bucket=self.bucket_name, Key=key)
+            return pickle.loads(response['Body'].read())
+        except Exception as e:
+            logger.error(f"Failed to load {key}: {e}")
+            return None
+    
+    def _load_models(self):
+        """Load all models and data structures"""
+        logger.info("Loading models and indices...")
+        
+        # Load content features and index
+        self.content_data = self._load_from_s3('features/content_features.pkl')
+        self.content_index_data = self._load_from_s3('indices/content_index.pkl')
+        
+        # Load collaborative filtering model and index
+        self.cf_data = self._load_from_s3('features/cf_model.pkl')
+        self.cf_index_data = self._load_from_s3('indices/cf_index.pkl')
+        
+        # Load ranker model
+        self.ranker_data = self._load_from_s3('models/ranker.pkl')
+        
+        # Load movies and features data
+        self.movies = self._load_from_s3('features/movies.pkl')
+        self.user_features = self._load_from_s3('features/user_features.pkl')
+        self.item_features = self._load_from_s3('features/item_features.pkl')
+        
+        # Create movie lookup
+        if self.movies is not None:
+            self.movie_lookup = dict(zip(self.movies['movieId'], self.movies['title']))
+        else:
+            self.movie_lookup = {}
+        
+        logger.info("Models loaded successfully!")
+    
+    def _get_user_features(self, user_id: int) -> Dict:
+        """Get user features from Redis cache or fallback"""
+        user_key = f"user:{user_id}"
+        user_data = self.redis_client.hgetall(user_key)
+        
+        if not user_data:
+            # Fallback to default user profile
+            user_data = {
+                'rating_count': '10',
+                'rating_mean': '3.5',
+                'rating_std': '1.0',
+                'days_active': '30',
+                'first_rating': '1609459200',  # 2021-01-01
+                'last_rating': '1640995200'    # 2022-01-01
+            }
+        
+        # Convert to float
+        return {k: float(v) for k, v in user_data.items()}
+    
+    def _get_content_candidates(self, user_id: int, k: int = 50) -> List[Dict]:
+        """Get content-based candidates using FAISS"""
+        if not self.content_index_data:
+            return []
+        
+        # For simplicity, use average user preferences
+        # In practice, you'd use user's watched movies to build a profile
+        user_profile_vector = np.mean(self.content_data['content_features'], axis=0)
+        user_profile_vector = user_profile_vector.reshape(1, -1).astype(np.float32)
+        faiss.normalize_L2(user_profile_vector)
+        
+        # Search for similar items
+        index = self.content_index_data['index']
+        scores, indices = index.search(user_profile_vector, k)
+        
+        candidates = []
+        for score, idx in zip(scores[0], indices[0]):
+            movie_id = self.content_index_data['movie_ids'][idx]
+            candidates.append({
+                'movie_id': int(movie_id),
+                'score': float(score),
+                'method': 'content'
+            })
+        
+        return candidates
+    
+    def _get_collaborative_candidates(self, user_id: int, k: int = 50) -> List[Dict]:
+        """Get collaborative filtering candidates"""
+        if not self.cf_data:
+            return []
+        
+        cf_model = self.cf_data['cf_model']
+        trainset = self.cf_data['trainset']
+        
+        candidates = []
+        
+        # Get all movies
+        all_movie_ids = trainset.all_items()
+        
+        # Generate predictions for all movies
+        for inner_movie_id in list(all_movie_ids)[:k]:  # Limit for performance
+            try:
+                raw_movie_id = trainset.to_raw_iid(inner_movie_id)
+                prediction = cf_model.predict(user_id, raw_movie_id)
+                
+                candidates.append({
+                    'movie_id': int(raw_movie_id),
+                    'score': float(prediction.est),
+                    'method': 'collaborative'
+                })
+            except:
+                continue
+        
+        # Sort by predicted rating
+        candidates.sort(key=lambda x: x['score'], reverse=True)
+        return candidates[:k]
+    
+    def _rank_candidates(self, candidates: List[Dict], user_id: int) -> List[Dict]:
+        """Rank candidates using trained ranker model"""
+        if not self.ranker_data or not candidates:
+            return candidates
+        
+        # Get user features
+        user_features = self._get_user_features(user_id)
+        
+        # Get best model
+        best_model_name = self.ranker_data['best_model']
+        ranker_model = self.ranker_data['models'][best_model_name]['model']
+        feature_columns = self.ranker_data['feature_columns']
+        
+        # Prepare features for each candidate
+        ranking_features = []
+        for candidate in candidates:
+            movie_id = candidate['movie_id']
+            
+            # Get item features
+            item_row = self.item_features[self.item_features['movieId'] == movie_id]
+            if len(item_row) == 0:
+                # Use default values
+                item_features = {
+                    'rating_mean_y': 3.5,
+                    'rating_std_y': 1.0,
+                    'rating_count_y': 10,
+                    'user_count': 5
+                }
+            else:
+                item_features = {
+                    'rating_mean_y': item_row['rating_mean'].iloc[0],
+                    'rating_std_y': item_row['rating_std'].iloc[0],
+                    'rating_count_y': item_row['rating_count'].iloc[0],
+                    'user_count': item_row['user_count'].iloc[0]
+                }
+            
+            # Combine features
+            features = {
+                'rating_mean_x': user_features['rating_mean'],
+                'rating_std_x': user_features['rating_std'],
+                'rating_count_x': user_features['rating_count'],
+                'days_active': user_features['days_active'],
+                'cf_prediction': candidate['score'],
+                **item_features
+            }
+            
+            # Calculate derived features
+            features['user_item_rating_diff'] = features['rating_mean_x'] - features['rating_mean_y']
+            features['user_popularity_ratio'] = features['rating_count_x'] / (features['rating_count_y'] + 1)
+            features['recency_days'] = 0.0  # Assuming current recommendation
+            
+            # Create feature vector
+            feature_vector = []
+            for col in feature_columns:
+                feature_vector.append(features.get(col, 0.0))
+            
+            ranking_features.append(feature_vector)
+        
+        # Predict scores
+        if ranking_features:
+            X = np.array(ranking_features)
+            predicted_scores = ranker_model.predict(X)
+            
+            # Update candidates with new scores
+            for i, candidate in enumerate(candidates):
+                candidate['ranking_score'] = float(predicted_scores[i])
+            
+            # Sort by ranking score
+            candidates.sort(key=lambda x: x['ranking_score'], reverse=True)
+        
+        return candidates
+    
+    def get_recommendations(
+        self, 
+        user_id: int, 
+        num_recommendations: int = 10,
+        include_content: bool = True,
+        include_collaborative: bool = True
+    ) -> Dict:
+        """Generate hybrid recommendations for a user"""
+        
+        candidates = []
+        methods_used = []
+        
+        # Get content-based candidates
+        if include_content:
+            content_candidates = self._get_content_candidates(user_id, k=50)
+            candidates.extend(content_candidates)
+            if content_candidates:
+                methods_used.append('content')
+        
+        # Get collaborative filtering candidates
+        if include_collaborative:
+            cf_candidates = self._get_collaborative_candidates(user_id, k=50)
+            candidates.extend(cf_candidates)
+            if cf_candidates:
+                methods_used.append('collaborative')
+        
+        # Remove duplicates
+        seen_movies = set()
+        unique_candidates = []
+        for candidate in candidates:
+            movie_id = candidate['movie_id']
+            if movie_id not in seen_movies:
+                seen_movies.add(movie_id)
+                unique_candidates.append(candidate)
+        
+        # Rank candidates
+        ranked_candidates = self._rank_candidates(unique_candidates, user_id)
+        
+        # Prepare final recommendations
+        recommendations = []
+        for candidate in ranked_candidates[:num_recommendations]:
+            movie_id = candidate['movie_id']
+            movie_title = self.movie_lookup.get(movie_id, f"Movie {movie_id}")
+            
+            recommendations.append({
+                'movie_id': movie_id,
+                'title': movie_title,
+                'predicted_rating': candidate.get('ranking_score', candidate['score']),
+                'method': candidate['method'],
+                'original_score': candidate['score']
+            })
+        
+        return {
+            'user_id': user_id,
+            'recommendations': recommendations,
+            'methods_used': methods_used,
+            'total_candidates': len(unique_candidates)
+        }
+
+# Initialize the recommendation service
+rec_service = RecommendationService()
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    """Home page with recommendation interface"""
+    return templates.TemplateResponse("index.html", {"request": request})
+
+@app.get("/api/recommend/{user_id}")
+async def recommend(
+    user_id: int,
+    num_recommendations: int = 10,
+    include_content: bool = True,
+    include_collaborative: bool = True
+):
+    """Get recommendations for a user"""
+    try:
+        recommendations = rec_service.get_recommendations(
+            user_id=user_id,
+            num_recommendations=num_recommendations,
+            include_content=include_content,
+            include_collaborative=include_collaborative
+        )
+        
+        return recommendations
+    
+    except Exception as e:
+        logger.error(f"Error generating recommendations: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/user/{user_id}/features")
+async def get_user_features(user_id: int):
+    """Get user features"""
+    try:
+        user_features = rec_service._get_user_features(user_id)
+        return {"user_id": user_id, "features": user_features}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/health")
+async def health_check():
+    """Health check endpoint"""
+    return {"status": "healthy", "service": "recommendation-api"}
+
+@app.get("/api/stats")
+async def get_stats():
+    """Get system statistics"""
+    try:
+        stats = {
+            "total_movies": len(rec_service.movies) if rec_service.movies is not None else 0,
+            "models_loaded": {
+                "content": rec_service.content_data is not None,
+                "collaborative": rec_service.cf_data is not None,
+                "ranker": rec_service.ranker_data is not None
+            }
+        }
+        
+        # Get Redis stats
+        try:
+            redis_info = rec_service.redis_client.info()
+            stats["redis_connected"] = True
+            stats["redis_memory"] = redis_info.get('used_memory_human', 'N/A')
+        except:
+            stats["redis_connected"] = False
+        
+        return stats
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

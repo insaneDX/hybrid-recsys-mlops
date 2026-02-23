@@ -1,0 +1,47 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+
+# Logs
+logs/
+*.log
+
+# Airflow
+airflow/logs/
+airflow/dags/__pycache__/
+
+# Data & artifacts
+data/
+mlruns/
+mlflow/
+*.pkl
+*.faiss
+*.npy
+
+# Notebooks
+*.ipynb
+.notebooks/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+
+# Docker
+docker-compose.override.yml
+
+# Editor
+.vscode/
+.idea/
+

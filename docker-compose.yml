@@ -1,0 +1,342 @@
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile.airflow
+  image: recsys-airflow:custom
+  env_file: .env
+  #user: "${AIRFLOW_UID:-50000}:0"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    - ./services:/opt/airflow/services
+  environment:
+    PYTHONPATH: /opt/airflow/services
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__LOGGING_LEVEL: INFO
+    _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USERNAME}
+    _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD}
+    _PIP_ADDITIONAL_REQUIREMENTS: "protobuf==4.23.4 cryptography==42.0.5 mlflow==2.13.0 opentelemetry-exporter-otlp-proto-grpc==1.26.0 opentelemetry-proto==1.26.0 requests>=2.28.0"
+  networks:
+    - recsys_net
+
+services:
+  minio:
+    image: quay.io/minio/minio:latest
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    env_file:
+      - .env
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - recsys_net
+
+  redpanda:
+    image: redpandadata/redpanda:latest
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - '1'
+      - --memory
+      - 1G
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - '0'
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:9092
+      - --check=false
+    environment:
+      REDPANDA_AUTO_CREATE_TOPICS_ENABLED: "true"
+    ports:
+      - "9644:9644"
+      - "9092:9092"
+    volumes:
+      - redpanda_data:/var/lib/redpanda
+    env_file:
+      - .env
+    healthcheck:
+      test: [ "CMD-SHELL", "rpk cluster info || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - recsys_net
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    env_file:
+      - .env
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - recsys_net
+
+  event-producer:
+    build:
+      context: .
+      dockerfile: ./services/event_producer/Dockerfile
+    volumes:
+      - ./services/event_producer:/app
+      - ./data:/app/data
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: redpanda:9092
+    restart: "no"
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+
+  kafka-to-s3:
+    build:
+      context: .
+      dockerfile: ./services/kafka_to_s3/Dockerfile
+    volumes:
+      - ./services/kafka_to_s3:/app
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: redpanda:9092
+      MINIO_ENDPOINT: minio:9000
+    restart: "no"
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+
+  batch-features:
+    build:
+      context: .
+      dockerfile: ./services/batch_features/Dockerfile
+    # ports:
+    #   - "8000:8000"
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/batch_features:/app
+      - ./data:/app/data
+      - ./utils:/app/utils
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: recsys
+    restart: unless-stopped
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+    command: [ "uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--reload" ]
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8000/ || exit 1" ]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+
+  # ---------- NEW SERVICE: batch-worker ----------
+  batch-worker:
+    build:
+      context: .
+      dockerfile: ./services/batch_features/Dockerfile # same Dockerfile as batch-features
+    depends_on:
+      batch-features:
+        condition: service_healthy # ensure API is up before worker
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/batch_features:/app
+      - ./data:/app/data
+      - ./utils:/app/utils
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: recsys
+      REDIS_HOST: redis
+    restart: unless-stopped
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+    command: [ "python", "worker.py" ]
+
+  build-faiss:
+    build:
+      context: .
+      dockerfile: ./services/build_faiss/Dockerfile
+    depends_on:
+      batch-features:
+        condition: service_healthy
+    # volumes:
+    #   - ./services/build_faiss:/app
+    environment:
+      MINIO_ENDPOINT: minio:9000
+    restart: "no"
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+
+  ranker-train:
+    build:
+      context: .
+      dockerfile: ./services/ranker_train/Dockerfile
+    depends_on:
+      batch-features:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # volumes:
+    #   - ./services/ranker_train:/app
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      REDIS_HOST: redis
+    restart: "no"
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+
+  serve:
+    build:
+      context: .
+      dockerfile: ./services/serve/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/serve:/app
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      REDIS_HOST: redis
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    networks:
+      - recsys_net
+
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    env_file:
+      - .env
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - recsys_net
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    command: >
+      bash -c "airflow db migrate &&  airflow users create --username ${AIRFLOW_USERNAME} --firstname Admin --lastname User --role Admin --password ${AIRFLOW_PASSWORD} --email ${AIRFLOW_EMAIL} || true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    restart: always
+    command: webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    restart: always
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+
+  # MLflow Tracking Server Service
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.12.2
+    container_name: mlflow-server
+    ports:
+      - "5000:5000"
+    environment:
+      - AWS_ACCESS_KEY_ID=${MINIO_ACCESS_KEY}
+      - AWS_SECRET_ACCESS_KEY=${MINIO_SECRET_KEY}
+      - MLFLOW_S3_ENDPOINT_URL=http://minio:9000
+    volumes:
+      - ./mlruns:/mlruns
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: mlflow server --host 0.0.0.0 --port 5000
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - recsys_net
+
+volumes:
+  minio_data:
+  redpanda_data:
+  redis_data:
+  postgres_data:
+
+
+networks:
+  recsys_net:
+    driver: bridge

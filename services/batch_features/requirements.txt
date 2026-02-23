@@ -1,0 +1,9 @@
+fastapi==0.103.1
+uvicorn==0.23.2
+pandas==2.0.3
+numpy==1.24.3
+scikit-learn==1.3.0
+boto3==1.28.25
+scipy==1.11.1
+scikit-surprise==1.1.4
+-r /app/utils/requirements-utils.txt

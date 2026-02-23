@@ -1,0 +1,7 @@
+protobuf==4.23.4
+cryptography==42.0.5
+mlflow==2.13.0
+apache-airflow==2.9.2
+opentelemetry-exporter-otlp-proto-grpc==1.26.0
+opentelemetry-proto==1.26.0
+requests>=2.28.0

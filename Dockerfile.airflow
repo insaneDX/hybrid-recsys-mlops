@@ -1,0 +1,3 @@
+FROM apache/airflow:2.9.2
+COPY dags/requirements_airflow.txt /requirements_airflow.txt
+RUN pip install --no-cache-dir -r /requirements_airflow.txt

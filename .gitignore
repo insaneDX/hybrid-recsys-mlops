@@ -1,0 +1,75 @@
+# Sensitive Information
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Environments
+.venv
+venv
+ENV
+env.bak
+venv.bak
+
+# Testing / Reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+
+# Logs
+logs/
+*.log
+airflow-webserver.pid
+
+# MLflow
+mlruns/
+mlflow/
+
+# Project Specific Assets
+data/
+*.pkl
+*.faiss
+*.npy
+*.index
+*.csv
+*.parquet
+
+# Airflow
+airflow/logs/
+airflow/dags/__pycache__/
+
+# Editor Specific
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.bak

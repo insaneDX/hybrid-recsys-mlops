@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Movie Recommendation System</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        
+        .container {
+            background-color: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        
+        .form-group {
+            margin-bottom: 20px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #555;
+        }
+        
+        input, select, button {
+            padding: 10px;
+            border: 2px solid #ddd;
+            border-radius: 5px;
+            font-size: 16px;
+        }
+        
+        input, select {
+            width: 100%;
+            max-width: 300px;
+        }
+        
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            cursor: pointer;
+            padding: 10px 20px;
+        }
+        
+        button:hover {
+            background-color: #0056b3;
+        }
+        
+        .recommendations {
+            margin-top: 30px;
+        }
+        
+        .movie-card {
+            background-color: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 5px;
+            padding: 15px;
+            margin-bottom: 10px;
+        }
+        
+        .movie-title {
+            font-weight: bold;
+            color: #333;
+            font-size: 18px;
+        }
+        
+        .movie-score {
+            color: #28a745;
+            font-weight: bold;
+        }
+        
+        .movie-method {
+            color: #6c757d;
+            font-size: 14px;
+        }
+        
+        .loading {
+            text-align: center;
+            color: #666;
+        }
+        
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #f5c6cb;
+        }
+        
+        .stats {
+            background-color: #e7f3ff;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 20px;
+        }
+        
+        .checkbox-group {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .checkbox-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+        
+        .checkbox-item input[type="checkbox"] {
+            width: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎬 Movie Recommendation System</h1>
+        
+        <div class="form-group">
+            <label for="userId">User ID:</label>
+            <input type="number" id="userId" value="1" min="1" max="1000">
+        </div>
+        
+        <div class="form-group">
+            <label for="numRecs">Number of Recommendations:</label>
+            <select id="numRecs">
+                <option value="5">5</option>
+                <option value="10" selected>10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+            </select>
+        </div>
+        
+        <div class="form-group">
+            <label>Recommendation Methods:</label>
+            <div class="checkbox-group">
+                <div class="checkbox-item">
+                    <input type="checkbox" id="includeContent" checked>
+                    <label for="includeContent">Content-Based</label>
+                </div>
+                <div class="checkbox-item">
+                    <input type="checkbox" id="includeCollaborative" checked>
+                    <label for="includeCollaborative">Collaborative Filtering</label>
+                </div>
+            </div>
+        </div>
+        
+        <button onclick="getRecommendations()">Get Recommendations</button>
+        <button onclick="getUserFeatures()">View User Features</button>
+        <button onclick="getSystemStats()">System Stats</button>
+        
+        <div id="results"></div>
+    </div>
+
+    <script>
+        async function getRecommendations() {
+            const userId = document.getElementById('userId').value;
+            const numRecs = document.getElementById('numRecs').value;
+            const includeContent = document.getElementById('includeContent').checked;
+            const includeCollaborative = document.getElementById('includeCollaborative').checked;
+            
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<div class="loading">Loading recommendations...</div>';
+            
+            try {
+                const response = await fetch(
+                    `/api/recommend/${userId}?num_recommendations=${numRecs}&include_content=${includeContent}&include_collaborative=${includeCollaborative}`
+                );
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                // Fixed the duplicated line
+                const data = await response.json();
+                displayRecommendations(data);
+                
+            } catch (error) {
+                resultsDiv.innerHTML = `<div class="error">Error: ${error.message}</div>`;
+            }
+        }
+        
+        async function getUserFeatures() {
+            const userId = document.getElementById('userId').value;
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<div class="loading">Loading user features...</div>';
+            
+            try {
+                const response = await fetch(`/api/user/${userId}/features`);
+                const data = await response.json();
+                displayUserFeatures(data);
+                
+            } catch (error) {
+                resultsDiv.innerHTML = `<div class="error">Error: ${error.message}</div>`;
+            }
+        }
+        
+        async function getSystemStats() {
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<div class="loading">Loading system stats...</div>';
+            
+            try {
+                const response = await fetch('/api/stats');
+                const data = await response.json();
+                displaySystemStats(data);
+                
+            } catch (error) {
+                resultsDiv.innerHTML = `<div class="error">Error: ${error.message}</div>`;
+            }
+        }
+        
+        function displayRecommendations(data) {
+            let html = `
+                <div class="recommendations">
+                    <h2>Recommendations for User ${data.user_id}</h2>
+                    <div class="stats">
+                        <strong>Methods Used:</strong> ${data.methods_used.join(', ')}<br>
+                        <strong>Total Candidates:</strong> ${data.total_candidates}
+                    </div>
+            `;
+            
+            data.recommendations.forEach((movie, index) => {
+                html += `
+                    <div class="movie-card">
+                        <div class="movie-title">${index + 1}. ${movie.title}</div>
+                        <div class="movie-score">Predicted Rating: ${movie.predicted_rating.toFixed(2)}</div>
+                        <div class="movie-method">Method: ${movie.method} | Original Score: ${movie.original_score.toFixed(2)}</div>
+                        <div class="movie-method">Movie ID: ${movie.movie_id}</div>
+                    </div>
+                `;
+            });
+            
+            html += '</div>';
+            document.getElementById('results').innerHTML = html;
+        }
+        
+        function displayUserFeatures(data) {
+            let html = `
+                <div class="recommendations">
+                    <h2>User ${data.user_id} Features</h2>
+                    <div class="stats">
+            `;
+            
+            Object.entries(data.features).forEach(([key, value]) => {
+                const formattedKey = key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+                const formattedValue = typeof value === 'number' ? value.toFixed(2) : value;
+                html += `<strong>${formattedKey}:</strong> ${formattedValue}<br>`;
+            });
+            
+            html += `
+                    </div>
+                </div>
+            `;
+            
+            document.getElementById('results').innerHTML = html;
+        }
+        
+        function displaySystemStats(data) {
+            let html = `
+                <div class="recommendations">
+                    <h2>System Statistics</h2>
+                    <div class="stats">
+                        <strong>Total Movies:</strong> ${data.total_movies}<br>
+                        <strong>Redis Connected:</strong> ${data.redis_connected ? '✅' : '❌'}<br>
+            `;
+            
+            if (data.redis_memory) {
+                html += `<strong>Redis Memory Usage:</strong> ${data.redis_memory}<br>`;
+            }
+            
+            html += '<br><strong>Models Loaded:</strong><br>';
+            
+            Object.entries(data.models_loaded).forEach(([model, loaded]) => {
+                html += `&nbsp;&nbsp;<strong>${model}:</strong> ${loaded ? '✅' : '❌'}<br>`;
+            });
+            
+            html += `
+                    </div>
+                </div>
+            `;
+            
+            document.getElementById('results').innerHTML = html;
+        }
+        
+        // Load recommendations for User 1 on page load
+        window.onload = function() {
+            getRecommendations();
+        };
+    </script>
+</body>
+</html>

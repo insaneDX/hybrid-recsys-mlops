@@ -1,0 +1,5 @@
+kafka-python==2.0.2
+boto3==1.28.25
+numpy==1.24.3
+pandas==2.0.3
+-r /app/utils/requirements-utils.txt
